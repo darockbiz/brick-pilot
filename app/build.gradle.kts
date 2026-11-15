@@ -1,8 +1,8 @@
 import java.util.Properties
 
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
 }
 
 // Cheia de upload pentru Google Play; fișierul nu intră în git
@@ -19,8 +19,8 @@ android {
         applicationId = "ro.awebdesign.brickpilot"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.5.0"
+        versionCode = 7
+        versionName = "1.5.1"
 
         // OpenCV are biblioteci native pentru fiecare procesor; telefoanele reale sunt ARM
         ndk {
@@ -66,17 +66,21 @@ android {
 }
 
 dependencies {
-    val cameraxVersion = "1.4.2"
+    // Librăriile proiectului: mers, controllere, viziune, comportamente
+    implementation(project(":hub:lego"))
+    implementation(project(":hub:cada"))
+    implementation(project(":pilot:avoid"))
+    implementation(project(":pilot:line"))
+    implementation(project(":pilot:target"))
 
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.camera:camera-camera2:$cameraxVersion")
-    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
-    implementation("androidx.camera:camera-view:$cameraxVersion")
-    // Viziunea: prag adaptiv, perspectivă, contururi, CamShift
-    implementation("org.opencv:opencv:4.12.0")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
 
-    testImplementation("junit:junit:4.13.2")
-    // OpenCV pentru calculator, ca testele să ruleze aceeași viziune pe imagini sintetice
-    testImplementation("org.openpnp:opencv:4.9.0-0")
+    testImplementation(libs.junit)
+    testImplementation(project(":test-support"))
+    // Direct, ca clasele OpenCV pentru calculator să fie înaintea celor Android pe classpath
+    testImplementation(libs.opencv.desktop)
 }

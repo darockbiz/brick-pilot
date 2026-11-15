@@ -7,8 +7,12 @@ import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.COLS
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.ROWS
+import ro.awebdesign.brickpilot.pilot.avoid.Avoider
+import ro.awebdesign.brickpilot.testing.OpenCvForTests
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.COLS
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.ROWS
+import ro.awebdesign.brickpilot.vision.floor.FloorResult
 
 /** Podeaua și distanța până la perete, cu OpenCV, pe imagini YUV sintetice de 160x120. */
 class FloorCvTest {

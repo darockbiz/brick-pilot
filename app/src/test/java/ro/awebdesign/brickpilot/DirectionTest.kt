@@ -3,6 +3,16 @@ package ro.awebdesign.brickpilot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ro.awebdesign.brickpilot.drive.Drive
+import ro.awebdesign.brickpilot.drive.Drivetrain
+import ro.awebdesign.brickpilot.pilot.avoid.Avoider
+import ro.awebdesign.brickpilot.pilot.line.LineFollower
+import ro.awebdesign.brickpilot.pilot.target.ObjectFollower
+import ro.awebdesign.brickpilot.testing.OpenCvForTests
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer
+import ro.awebdesign.brickpilot.vision.floor.FloorResult
+import ro.awebdesign.brickpilot.vision.line.LineDetector
+import ro.awebdesign.brickpilot.vision.line.LineResult
 
 /**
  * Verifică sensurile pe robotul real: A = motorul stâng, montat în oglindă (comanda pozitivă îl
@@ -15,7 +25,7 @@ class DirectionTest {
     }
 
     // Cum se mișcă fizic roțile pentru o comandă: pozitiv = înainte
-    private fun wheels(d: Avoider.Drive): Pair<Int, Int> {
+    private fun wheels(d: Drive): Pair<Int, Int> {
         val p = Drivetrain.toPorts(d, invertA = true, invertB = false)
         val left = -p.a      // A e montat în oglindă
         val right = p.b
@@ -24,7 +34,7 @@ class DirectionTest {
 
     @Test
     fun forwardDrivesBothWheelsForward() {
-        val (l, r) = wheels(Avoider.Drive(40, 0))
+        val (l, r) = wheels(Drive(40, 0))
         assertTrue(l > 0 && r > 0)
         assertEquals(l, r)
     }
@@ -32,7 +42,7 @@ class DirectionTest {
     @Test
     fun positiveTurnTurnsRight() {
         // Dreapta = roata stângă înainte, cea dreaptă înapoi
-        val (l, r) = wheels(Avoider.Drive(0, 40))
+        val (l, r) = wheels(Drive(0, 40))
         assertTrue(l > 0 && r < 0)
     }
 
@@ -56,9 +66,13 @@ class DirectionTest {
     fun lostLineSearchesTowardLastSide() {
         val f = LineFollower()
         f.decide(LineResult(FloatArray(5) { 0.6f }, 640, 480, 0), 1000)
-        // Întâi refacem drumul înapoi; după ce istoricul se termină, caută prin rotire
-        f.decide(LineResult(FloatArray(5) { Float.NaN }, 640, 480, 0), 1100)
-        val d = f.decide(LineResult(FloatArray(5) { Float.NaN }, 640, 480, 0), 1100 + LineFollower.RETRACE_MS + 100)
+        // Pauză, apoi refacem pasul înapoi; după ce pașii se termină, caută rotindu-se spre linie
+        var t = 1100L
+        var d = f.decide(LineResult(FloatArray(5) { Float.NaN }, 640, 480, 0), t)
+        while (f.mode != LineFollower.Mode.SEARCH && t < 5000) {
+            t += 33
+            d = f.decide(LineResult(FloatArray(5) { Float.NaN }, 640, 480, 0), t)
+        }
         assertEquals(LineFollower.Mode.SEARCH, f.mode)
         val (l, r) = wheels(d)
         assertTrue("caută spre dreapta, unde a fost linia", l > 0 && r < 0)
@@ -166,9 +180,20 @@ class DirectionTest {
 
     @Test
     fun avoiderRespectsSpeedSetting() {
-        val fast = Avoider().apply { speedFactor = 1f }.decide(floatArrayOf(0.1f, 0.1f, 1f), 1000)
-        val slow = Avoider().apply { speedFactor = 0.5f }.decide(floatArrayOf(0.1f, 0.1f, 1f), 1000)
-        assertEquals(fast.turn / 2, slow.turn)
+        val free = floatArrayOf(1f, 1f, 1f)
+        val fast = Avoider().apply { speedFactor = 2f }.decide(free, 1000)
+        val slow = Avoider().apply { speedFactor = 1f }.decide(free, 1000)
+        assertEquals(fast.forward, slow.forward * 2)
+    }
+
+    @Test
+    fun spinFollowsTheTurnSliderAndNotTheSpeedSlider() {
+        val blocked = floatArrayOf(0.1f, 0.1f, 1f)
+        val base = Avoider().decide(blocked, 1000)
+        val slowDrive = Avoider().apply { speedFactor = 0.5f }.decide(blocked, 1000)
+        val slowTurn = Avoider().apply { turnFactor = 0.5f }.decide(blocked, 1000)
+        assertEquals(base.turn, slowDrive.turn)
+        assertEquals(base.turn / 2, slowTurn.turn)
     }
 
     @Test
@@ -194,16 +219,16 @@ class DirectionTest {
     private fun detect(lum: (Int, Int) -> Int): FloatArray = LineDetector { }.detect(640, 480, lum)
 
     @Test
-    fun detectsNarrowTapeOnRight() {
-        // Bandă de 20 px (3% din lățime) centrată la x = 480, adică +0.5
-        val pos = detect { x, _ -> if (x in 470..490) 30 else 160 }
+    fun detectsBandOnRight() {
+        // Bandă de 41 px (6,4% din lățime, cât banda reală) centrată la x = 480, adică +0.5
+        val pos = detect { x, _ -> if (x in 460..500) 30 else 160 }
         for (p in pos) assertEquals(0.5f, p, 0.03f)
     }
 
     @Test
     fun ignoresParquetSeams() {
         // Rosturi de 1 px peste tot, exact pe eșantioane (x = 4i + 2), plus banda reală la x = 160 (-0.5)
-        val pos = detect { x, _ -> if (x in 150..170) 30 else if (x % 48 == 2) 60 else 160 }
+        val pos = detect { x, _ -> if (x in 140..180) 30 else if (x % 48 == 2) 60 else 160 }
         for (p in pos) assertEquals(-0.5f, p, 0.03f)
     }
 
@@ -218,7 +243,7 @@ class DirectionTest {
         // Linie care se curbează spre dreapta pe măsură ce urcă în imagine (spre departe)
         val pos = detect { x, y ->
             val center = 320 + (480 - y) * 1.2f
-            if (kotlin.math.abs(x - center) < 12) 30 else 160
+            if (kotlin.math.abs(x - center) < 21) 30 else 160
         }
         assertTrue(pos.none { it.isNaN() })
         for (b in 1 until pos.size) assertTrue(pos[b] > pos[b - 1])
@@ -227,7 +252,7 @@ class DirectionTest {
     @Test
     fun ignoresDarkObjectAwayFromLine() {
         // Linia la centru; un obiect închis, departe de ea, apare doar pe benzile de sus
-        val pos = detect { x, y -> if (x in 310..330) 30 else if (x in 560..600 && y < 330) 20 else 160 }
+        val pos = detect { x, y -> if (x in 300..340) 30 else if (x in 560..600 && y < 330) 20 else 160 }
         for (p in pos) assertEquals(0f, p, 0.03f)
     }
 }

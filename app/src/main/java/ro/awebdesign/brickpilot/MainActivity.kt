@@ -2,8 +2,10 @@ package ro.awebdesign.brickpilot
 
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.camera2.CaptureRequest
@@ -28,10 +30,10 @@ import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
-import androidx.camera.camera2.interop.Camera2Interop
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -46,17 +48,48 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.opencv.android.OpenCVLoader
 import ro.awebdesign.brickpilot.databinding.ActivityMainBinding
+import ro.awebdesign.brickpilot.drive.Drive
+import ro.awebdesign.brickpilot.drive.Drivetrain
+import ro.awebdesign.brickpilot.drive.SteeringCalibrator
+import ro.awebdesign.brickpilot.drive.SteeringRange
+import ro.awebdesign.brickpilot.drive.LineRecovery
+import ro.awebdesign.brickpilot.drive.Move
+import ro.awebdesign.brickpilot.hub.HubFinder
+import ro.awebdesign.brickpilot.hub.HubType
+import ro.awebdesign.brickpilot.hub.MotorHub
+import ro.awebdesign.brickpilot.hub.cada.CadaHubType
+import ro.awebdesign.brickpilot.hub.cada.TrackMixer
+import ro.awebdesign.brickpilot.hub.lego.LegoHubController
+import ro.awebdesign.brickpilot.pilot.avoid.Avoider
+import ro.awebdesign.brickpilot.pilot.line.LineFollower
+import ro.awebdesign.brickpilot.pilot.line.LineSteerController
+import ro.awebdesign.brickpilot.pilot.target.ObjectFollower
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer
+import ro.awebdesign.brickpilot.vision.floor.FloorResult
+import ro.awebdesign.brickpilot.vision.line.LineDetector
+import ro.awebdesign.brickpilot.vision.line.LineResult
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-class MainActivity : AppCompatActivity(), HubController.Listener {
+class MainActivity : AppCompatActivity(), MotorHub.Listener, HubFinder.Listener {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: SharedPreferences
-    private lateinit var hub: HubController
+    private lateinit var legoHub: LegoHubController
+    private lateinit var cadaHub: MotorHub
+    private lateinit var finder: HubFinder
+    // Tipul 1 merge cu hubul LEGO sau cu hubul CaDA; la CONNECT se vede care e. Tipul 2 doar cu LEGO
+    @Volatile private var useCada = false
+    // Hubul CaDA pe o șenilată (rotire pe loc, TrackMixer) sau pe o mașină cu două roți motoare și o roată
+    // liberă (urmărire diferențială lină, ca tipul 1). Pe roți, logica de șenilată rotea robotul necontrolat
+    // CaDA C8300x e o singură mașină: șenilata. Nu mai există varianta pe roți
+    private val cadaTracked = true
+    private val tracks get() = useCada && cadaTracked
+    private val hub: MotorHub get() = if (useCada) cadaHub else legoHub
     private lateinit var analyzer: FloorAnalyzer
     private lateinit var lineDetector: LineDetector
     private val avoider = Avoider()
@@ -64,13 +97,20 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
     private val lineSteer = LineSteerController()
     private val objectFollower = ObjectFollower()
 
-    enum class DriveMode { AVOID, LINE, FOLLOW }
+    enum class DriveMode { AVOID, LINE, FOLLOW, REMOTE }
 
-    @Volatile private var driveMode = DriveMode.AVOID
+    @Volatile private var driveMode = DriveMode.LINE
     @Volatile private var vehicleType = Drivetrain.VehicleType.DIFFERENTIAL
     // Tipul 2 pornește doar după ce direcția e calibrată
     @Volatile private var steeringRange: SteeringRange? = null
     @Volatile private var steerGain = Drivetrain.DEFAULT_STEER_GAIN
+    @Volatile private var speedFactor = 1f
+    @Volatile private var turnFactor = 1f
+    private val trackMixer = TrackMixer()
+    // Șenilata: pașii parcurși, ca vitezele șenilelor (stânga, dreapta), pentru întoarcerea pe linie
+    private val trackRecovery = LineRecovery(LineRecovery.Kind.TRACKS)
+    // Giroscopul telefonului: cât s-a rotit robotul, ca rotirile pe loc să se oprească la unghiul dorit
+    private lateinit var yawSensor: YawSensor
     private var steerText = ""
     private val uiHandler = Handler(Looper.getMainLooper())
     private val calibrator = SteeringCalibrator(CalibrationOutput())
@@ -84,6 +124,8 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
     @Volatile private var lastLinePos = Float.NaN
     @Volatile private var lastTargetFound = false
     private var cameraStarted = false
+    // Telecomanda a închis camera; la ieșirea din ea o pornim din nou
+    private var cameraStoppedForRemote = false
     private var previewUseCase: Preview? = null
     private var analysisUseCase: ImageAnalysis? = null
     private var lastStatusMs = 0L
@@ -112,7 +154,11 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         // Bibliotecile native OpenCV, înainte de primul cadru
         if (!OpenCVLoader.initLocal()) Log.e(TAG, "OpenCV nu s-a încărcat")
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        hub = HubController(this, this)
+        legoHub = LegoHubController(this, HubEvents(cada = false))
+        cadaHub = CadaHubType.create(this, HubEvents(cada = true))
+        finder = HubFinder(this)
+        yawSensor = YawSensor(this)
+        Log.i(TAG, "Giroscop: ${if (yawSensor.available) "da" else "nu"}")
         analyzer = FloorAnalyzer(::onFrame)
         lineDetector = LineDetector(::onLineFrame)
 
@@ -158,7 +204,7 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         // Sliderele: un rând pe orizontală, câte unul pe rând pe verticală
         binding.bottomBar.orientation = if (portrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         binding.bottomBar.gravity = if (portrait) Gravity.START else Gravity.CENTER_VERTICAL
-        for (group in listOf(binding.thresholdGroup, binding.speedGroup, binding.steerGroup)) {
+        for (group in listOf(binding.thresholdGroup, binding.speedGroup, binding.turnGroup, binding.steerGroup)) {
             group.layoutParams = LinearLayout.LayoutParams(
                 if (portrait) LinearLayout.LayoutParams.MATCH_PARENT else 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -166,15 +212,21 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
             ).apply { marginStart = if (portrait || group === binding.thresholdGroup) 0 else dp(24) }
         }
 
-        // Alegerea mașinii: imaginile una lângă alta sau una sub alta
-        binding.vehicleCards.orientation = if (portrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-        listOf(binding.cardType1, binding.cardType2).forEachIndexed { i, card ->
+        // Ecranele de alegere: cardurile unul lângă altul sau unul sub altul
+        arrangeCards(binding.controllerCards, listOf(binding.cardControllerLego, binding.cardControllerCada), portrait)
+        arrangeCards(binding.vehicleCards, listOf(binding.cardType1, binding.cardType2), portrait)
+        if (::prefs.isInitialized) updateRemotePanel()
+    }
+
+    private fun arrangeCards(row: LinearLayout, cards: List<View>, portrait: Boolean) {
+        row.orientation = if (portrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        cards.forEachIndexed { i, card ->
             card.layoutParams = LinearLayout.LayoutParams(
                 if (portrait) LinearLayout.LayoutParams.MATCH_PARENT else 0,
                 if (portrait) 0 else LinearLayout.LayoutParams.MATCH_PARENT,
                 1f
             ).apply {
-                val gap = dp(6)
+                val gap = dp(8)
                 if (portrait) {
                     if (i == 0) bottomMargin = gap else topMargin = gap
                 } else {
@@ -189,12 +241,15 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
     override fun onResume() {
         super.onResume()
         updateRotation()
-        if (!cameraStarted && hasPermission(Manifest.permission.CAMERA)) startCamera()
+        if (!cameraStarted && driveMode != DriveMode.REMOTE && hasPermission(Manifest.permission.CAMERA)) startCamera()
+        yawSensor.start()
     }
 
     override fun onPause() {
         super.onPause()
+        yawSensor.stop()
         stopAutonomous()
+        stopRemote()
     }
 
     override fun onDestroy() {
@@ -202,7 +257,9 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         autonomous.set(false)
         uiHandler.removeCallbacksAndMessages(null)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
-        hub.close()
+        finder.stop()
+        legoHub.close()
+        cadaHub.close()
         cameraExecutor.shutdown()
     }
 
@@ -225,29 +282,49 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
             }
         })
 
-        val speed = prefs.getInt(KEY_SPEED, 100)
-        avoider.speedFactor = speed / 100f
-        lineFollower.speedFactor = speed / 100f
-        lineSteer.speedFactor = speed / 100f
-        objectFollower.speedFactor = speed / 100f
+        val speed = sliderPercent(KEY_SPEED_PCT, KEY_SPEED)
+        speedFactor = sliderFactor(speed)
+        avoider.speedFactor = speedFactor
+        lineFollower.speedFactor = speedFactor
+        lineSteer.speedFactor = lineSteerFactor(speed)
+        objectFollower.speedFactor = speedFactor
         binding.speed.progress = speed
         binding.speedLabel.text = getString(R.string.speed_label, speed)
         binding.speed.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
-                avoider.speedFactor = value / 100f
-                lineFollower.speedFactor = value / 100f
-                lineSteer.speedFactor = value / 100f
-                objectFollower.speedFactor = value / 100f
+                speedFactor = sliderFactor(value)
+                avoider.speedFactor = speedFactor
+                lineFollower.speedFactor = speedFactor
+                lineSteer.speedFactor = lineSteerFactor(value)
+                objectFollower.speedFactor = speedFactor
                 binding.speedLabel.text = getString(R.string.speed_label, value)
+                applyTurnFactor()
             }
 
             override fun onStartTrackingTouch(sb: SeekBar) = Unit
             override fun onStopTrackingTouch(sb: SeekBar) {
-                prefs.edit().putInt(KEY_SPEED, sb.progress).apply()
+                prefs.edit().putInt(KEY_SPEED_PCT, sb.progress).apply()
             }
         })
 
-        val steer = prefs.getInt(KEY_STEER_GAIN, (Drivetrain.DEFAULT_STEER_GAIN * 100).roundToInt())
+        // Viteza de viraj, separată de cea de mers: depinde de ampatament. Doar la tipul 1
+        val turnSpeed = sliderPercent(KEY_TURN_PCT, KEY_TURN_SPEED)
+        binding.turnSpeed.progress = turnSpeed
+        binding.turnLabel.text = getString(R.string.turn_label, turnSpeed)
+        binding.turnSpeed.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
+                binding.turnLabel.text = getString(R.string.turn_label, value)
+                applyTurnFactor()
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar) = Unit
+            override fun onStopTrackingTouch(sb: SeekBar) {
+                prefs.edit().putInt(KEY_TURN_PCT, sb.progress).apply()
+            }
+        })
+
+        // Sliderul merge de la 50 % la 150 %; valorile salvate din vechiul interval (100..400) se încadrează în el
+        val steer = prefs.getInt(KEY_STEER_GAIN, STEER_DEFAULT_PCT).coerceIn(STEER_MIN_PCT, STEER_MAX_PCT)
         steerGain = steer / 100f
         lineSteer.steerScale = steerGain / Drivetrain.DEFAULT_STEER_GAIN
         binding.steer.progress = steer
@@ -289,15 +366,25 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         vehicleType = Drivetrain.VehicleType.entries.getOrElse(prefs.getInt(KEY_VEHICLE, 0)) {
             Drivetrain.VehicleType.DIFFERENTIAL
         }
+        // Instalările vechi aveau deja tipul ales, deci un hub LEGO
+        useCada = prefs.getString(KEY_CONTROLLER, CONTROLLER_LEGO) == CONTROLLER_CADA_TRACKED
+        if (useCada) vehicleType = Drivetrain.VehicleType.DIFFERENTIAL
         applyVehicleType()
-        // Alegerea se cere doar la prima pornire; apoi se schimbă din butonul mic din colț
-        if (!prefs.contains(KEY_VEHICLE)) binding.vehiclePicker.visibility = View.VISIBLE
-        binding.cardType1.setOnClickListener { selectVehicle(Drivetrain.VehicleType.DIFFERENTIAL) }
-        binding.cardType2.setOnClickListener { selectVehicle(Drivetrain.VehicleType.STEERING) }
+        // La fiecare pornire: întâi controllerul, apoi (doar pentru LEGO) tipul mașinii.
+        // Rotirea ecranului nu recreează activitatea, deci nu reapare la rotire
+        binding.controllerPicker.visibility = View.VISIBLE
+        binding.cardControllerLego.setOnClickListener { selectController(cada = false) }
+        binding.cardControllerCada.setOnClickListener { selectController(cada = true) }
+        binding.cardType1.setOnClickListener {
+            selectVehicle(Drivetrain.VehicleType.DIFFERENTIAL)
+        }
+        binding.cardType2.setOnClickListener {
+            selectVehicle(Drivetrain.VehicleType.STEERING)
+        }
         binding.btnVehicle.setOnClickListener {
-            // Mașina stă pe loc cât timp se alege tipul; motoarele ar primi altfel comenzi pentru alt montaj
+            // Mașina stă pe loc cât timp se alege; motoarele ar primi altfel comenzi pentru alt montaj
             if (hub.isReady) stopAutonomous()
-            binding.vehiclePicker.visibility = View.VISIBLE
+            binding.controllerPicker.visibility = View.VISIBLE
         }
 
         binding.btnConnect.setOnClickListener {
@@ -329,12 +416,16 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
             true
         }
 
-        driveMode = DriveMode.entries.getOrElse(prefs.getInt(KEY_DRIVE_MODE, 0)) { DriveMode.AVOID }
+        driveMode = DriveMode.entries.getOrNull(prefs.getInt(KEY_DRIVE_MODE, 0))
+            ?.takeIf { it in ENABLED_MODES } ?: ENABLED_MODES.first()
+        setupRemote()
         updateModeButton()
         binding.btnMode.setOnClickListener {
+            if (ENABLED_MODES.size < 2) return@setOnClickListener
             // Schimbarea modului în mers ar putea da o comandă bruscă; oprim întâi
             if (autonomous.get()) stopAutonomous()
-            driveMode = DriveMode.entries[(driveMode.ordinal + 1) % DriveMode.entries.size]
+            if (driveMode == DriveMode.REMOTE) stopRemote()
+            driveMode = ENABLED_MODES[(ENABLED_MODES.indexOf(driveMode) + 1) % ENABLED_MODES.size]
             prefs.edit().putInt(KEY_DRIVE_MODE, driveMode.ordinal).apply()
             updateModeButton()
             renderStatus()
@@ -346,6 +437,37 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
             .putFloat(KEY_LEARN_GAIN, lineSteer.learnedGain)
             .putFloat(KEY_LEARN_SPEED, lineSteer.learnedSpeed)
             .apply()
+    }
+
+    /** LEGO: urmează alegerea tipului de mașină. CaDA C8300x: e mereu șenilata. */
+    private fun selectController(cada: Boolean) {
+        // Alt controller decât cel conectat: îl închidem pe cel vechi
+        if (cada != useCada && hub.state != MotorHub.State.IDLE) {
+            autonomous.set(false)
+            hub.disconnect()
+            attachedPorts.clear()
+            hubText = "Hub: disconnected"
+        }
+        useCada = cada
+        prefs.edit().putString(KEY_CONTROLLER, if (cada) CONTROLLER_CADA_TRACKED else CONTROLLER_LEGO).apply()
+        binding.controllerPicker.visibility = View.GONE
+        if (cada) {
+            // Fără a doua întrebare: CaDA C8300x e mereu șenilata
+            selectVehicle(Drivetrain.VehicleType.DIFFERENTIAL)
+            return
+        }
+        showVehicleChoices()
+        binding.vehiclePicker.visibility = View.VISIBLE
+        updateButtons()
+        renderStatus()
+    }
+
+    /** Doar pentru LEGO: tipul 1 sau tipul 2 cu direcție. */
+    private fun showVehicleChoices() {
+        binding.cardType1Desc.setText(R.string.vehicle_type1_desc)
+        binding.cardType2Title.setText(R.string.vehicle_type2)
+        binding.cardType2Desc.setText(R.string.vehicle_type2_desc)
+        binding.cardType2Image.setImageResource(R.drawable.vehicle_type2)
     }
 
     private fun selectVehicle(type: Drivetrain.VehicleType) {
@@ -361,22 +483,72 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
 
     private fun applyVehicleType() {
         val steering = vehicleType == Drivetrain.VehicleType.STEERING
-        // La tipul 1 motoarele sunt montate în oglindă: implicit A (stânga) e inversat
-        invertA = prefs.getBoolean(invertKeyA(), !steering)
+        // La tipul 1 cu LEGO motoarele sunt montate în oglindă: implicit A (stânga) e inversat.
+        // Hubul CaDA are motoarele în el, deja în sensul de mers
+        invertA = prefs.getBoolean(invertKeyA(), !steering && !useCada)
         invertB = prefs.getBoolean(invertKeyB(), false)
         binding.chkInvA.isChecked = invertA
         binding.chkInvB.isChecked = invertB
         binding.chkInvA.setText(if (steering) R.string.invert_a_steer else R.string.invert_a)
         binding.chkInvB.setText(if (steering) R.string.invert_b_drive else R.string.invert_b)
-        binding.btnVehicle.setText(if (steering) R.string.vehicle_btn_2 else R.string.vehicle_btn_1)
+        binding.btnVehicle.setText(
+            when {
+                useCada -> R.string.vehicle_btn_cada
+                steering -> R.string.vehicle_btn_2
+                else -> R.string.vehicle_btn_1
+            }
+        )
         binding.steerGroup.visibility = if (steering) View.VISIBLE else View.GONE
+        binding.turnGroup.visibility = if (steering) View.GONE else View.VISIBLE
+        lineFollower.stopWhenLost = tracks
+        // Pe CaDA cu roți, regulatorul pe poziția liniei: vederea de sus nu e calibrată pentru camera de pe el
+        lineFollower.usePursuit = !useCada
+        applyTurnFactor()
         steeringRange = null
         steerText = ""
+        updateRemotePanel()
     }
 
-    private fun invertKeyA() = if (vehicleType == Drivetrain.VehicleType.STEERING) KEY_INV_STEER else KEY_INV_A
+    /** Sliderele arată 0..100 %: 0 % e cel mai încet, 100 % cel mai repede. Intern, factor 0,4 .. 2. */
+    private fun sliderFactor(percent: Int) = SLIDER_MIN_FACTOR + (SLIDER_MAX_FACTOR - SLIDER_MIN_FACTOR) * percent / 100f
 
-    private fun invertKeyB() = if (vehicleType == Drivetrain.VehicleType.STEERING) KEY_INV_DRIVE else KEY_INV_B
+    /**
+     * Tipul 2 la urmărirea liniei: 100 % pe slider înseamnă motorul de tracțiune la maxim pe drum drept
+     * (BASE_SPEED · factor = 100). 0 % rămâne la fel de încet ca la celelalte moduri.
+     */
+    private fun lineSteerFactor(percent: Int): Float {
+        val max = 100f / LineSteerController.BASE_SPEED
+        return SLIDER_MIN_FACTOR + (max - SLIDER_MIN_FACTOR) * percent / 100f
+    }
+
+    /** Valoarea salvată; cea veche (40..200 %) se convertește, ca mașina să meargă la fel. */
+    private fun sliderPercent(key: String, oldKey: String): Int {
+        if (prefs.contains(key)) return prefs.getInt(key, 0)
+        val old = prefs.getInt(oldKey, 100) / 100f
+        return ((old - SLIDER_MIN_FACTOR) / (SLIDER_MAX_FACTOR - SLIDER_MIN_FACTOR) * 100f).roundToInt().coerceIn(0, 100)
+    }
+
+    /** Tipul 1 are slider propriu; la tipul 2 raportul viraj/viteză dă unghiul, deci rămân egale. */
+    private fun applyTurnFactor() {
+        val steering = vehicleType == Drivetrain.VehicleType.STEERING
+        val factor = sliderFactor(if (steering) binding.speed.progress else binding.turnSpeed.progress)
+        turnFactor = factor
+        avoider.turnFactor = factor
+        lineFollower.turnFactor = factor
+        objectFollower.turnFactor = factor
+    }
+
+    private fun invertKeyA() = when {
+        vehicleType == Drivetrain.VehicleType.STEERING -> KEY_INV_STEER
+        useCada -> KEY_INV_CADA_A
+        else -> KEY_INV_A
+    }
+
+    private fun invertKeyB() = when {
+        vehicleType == Drivetrain.VehicleType.STEERING -> KEY_INV_DRIVE
+        useCada -> KEY_INV_CADA_B
+        else -> KEY_INV_B
+    }
 
     private fun updateModeButton() {
         binding.btnMode.setText(
@@ -384,15 +556,19 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
                 DriveMode.AVOID -> R.string.mode_obstacles
                 DriveMode.LINE -> R.string.mode_line
                 DriveMode.FOLLOW -> R.string.mode_follow
+                DriveMode.REMOTE -> R.string.mode_remote
             }
         )
+        updateRemotePanel()
         // Pragul de podea nu e folosit la urmărirea liniei; pe ecran rămân doar reglajele care au efect
-        binding.thresholdGroup.visibility = if (driveMode == DriveMode.LINE) View.GONE else View.VISIBLE
+        binding.thresholdGroup.visibility =
+            if (driveMode == DriveMode.LINE || driveMode == DriveMode.REMOTE) View.GONE else View.VISIBLE
     }
 
     private fun updateButtons() {
         val ready = hub.isReady
-        val busy = hub.state == HubController.State.SCANNING || hub.state == HubController.State.CONNECTING
+        val busy = finder.isScanning ||
+            hub.state == MotorHub.State.SCANNING || hub.state == MotorHub.State.CONNECTING
         binding.btnConnect.isEnabled = !busy
         binding.btnConnect.setText(
             when {
@@ -408,11 +584,26 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
 
     private fun renderStatus() {
         val f = lastFree
-        val ports = (if (attachedPorts.isEmpty()) "" else " | motors " + attachedPorts.joinToString(" ") { HubController.portName(it) }) +
+        val ports = (if (attachedPorts.isEmpty()) "" else " | motors " + attachedPorts.joinToString(" ") { LegoHubController.portName(it) }) +
             (if (steerText.isEmpty()) "" else " | $steerText")
+        if (driveMode == DriveMode.REMOTE) {
+            val l = binding.remoteLeft.value
+            val r = binding.remoteRight.value
+            val what = if (vehicleType == Drivetrain.VehicleType.STEERING) {
+                String.format(Locale.US, "drive %+d  steer %+d", l, r)
+            } else {
+                String.format(Locale.US, "A %+d  B %+d", l, r)
+            }
+            binding.status.text = String.format(Locale.US, "%s%s\nREMOTE | %s", hubText, ports, what)
+            return
+        }
         if (driveMode == DriveMode.LINE) {
             val steering = vehicleType == Drivetrain.VehicleType.STEERING
-            val auto = if (steering) "${lineSteer.mode}" else "${lineFollower.mode}"
+            val auto = when {
+                steering -> "${lineSteer.mode}"
+                tracks -> "${trackRecovery.phase} ${trackMixer.motion}"
+                else -> "${lineFollower.mode}"
+            }
             // La tipul 2 arătăm și ce a învățat: cât din viraj și cât din viteză folosește
             val learned = if (steering) {
                 String.format(Locale.US, " | learned steer %.0f%% speed %.0f%%", lineSteer.learnedGain * 100, lineSteer.learnedSpeed * 100)
@@ -465,9 +656,13 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         lineSteer.reset()
         lineDetector.reset()
         objectFollower.reset()
+        trackMixer.resetAll()
+        trackRecovery.reset()
+        missingFrames = 0
+        lastGoodLinePos = Float.NaN
         hub.arm()
         autonomous.set(true)
-        hub.setLed(HubController.LED_BLUE)
+        hub.setLed(MotorHub.Led.BLUE)
         updateButtons()
         renderStatus()
     }
@@ -479,9 +674,139 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         // STOP oprește și calibrarea; se poate relua din dialogul care apare
         calibrator.cancel()
         saveLearned()
-        if (hub.isReady) hub.setLed(HubController.LED_GREEN)
+        if (hub.isReady) hub.setLed(MotorHub.Led.GREEN)
         updateButtons()
         renderStatus()
+    }
+
+    // ---------------- Telecomandă ----------------
+
+    // Hubul a primit arm() pentru telecomandă (emergencyBrake și deconectarea îl dezarmează)
+    @Volatile private var remoteArmed = false
+
+    private fun setupRemote() {
+        val changed: (Int) -> Unit = {
+            // Comanda pleacă imediat, nu abia la următorul tic
+            sendRemote()
+            renderStatus()
+        }
+        binding.remoteLeft.onValueChanged = changed
+        binding.remoteRight.onValueChanged = changed
+    }
+
+    /**
+     * Șenilată și tipul 1: două slidere verticale, câte unul pe motor (A stânga, B dreapta), ca la o
+     * telecomandă de șenilată. Tipul 2: vertical pentru mers (B), orizontal pentru direcție (A).
+     */
+    private fun updateRemotePanel() {
+        val remote = driveMode == DriveMode.REMOTE
+        // Telecomanda se ține culcat, cu un deget mare pe fiecare slider; celelalte moduri se rotesc liber
+        val wantedOrientation = if (remote) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        if (requestedOrientation != wantedOrientation) requestedOrientation = wantedOrientation
+        binding.remotePanel.visibility = if (remote) View.VISIBLE else View.GONE
+        binding.btnStart.visibility = if (remote) View.GONE else View.VISIBLE
+        binding.btnStop.visibility = if (remote) View.GONE else View.VISIBLE
+        // Speed și Turn nu se aplică: sliderele telecomenzii trimit puterea direct; sliderele primesc toată înălțimea
+        binding.bottomBar.visibility = if (remote) View.GONE else View.VISIBLE
+        val steering = vehicleType == Drivetrain.VehicleType.STEERING
+        binding.remoteLeft.label = getString(
+            when {
+                steering -> R.string.remote_drive
+                tracks -> R.string.remote_left_track
+                else -> R.string.remote_left_wheel
+            }
+        )
+        binding.remoteRight.label = getString(
+            when {
+                steering -> R.string.remote_steer
+                tracks -> R.string.remote_right_track
+                else -> R.string.remote_right_wheel
+            }
+        )
+        binding.remoteRight.vertical = !steering
+        // Sliderele stau lipite de marginea din stânga și din dreapta a ecranului, ca la o telecomandă ținută
+        // cu degetele mari; sub butoanele de sus (START și STOP nu se văd în telecomandă)
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val side = dp(12)
+        val top = dp(if (portrait) 200 else 124)
+        binding.remoteLeft.layoutParams = (binding.remoteLeft.layoutParams as FrameLayout.LayoutParams).apply {
+            marginStart = side
+            topMargin = top
+            bottomMargin = dp(12)
+        }
+        binding.remoteRight.layoutParams = (binding.remoteRight.layoutParams as FrameLayout.LayoutParams).apply {
+            marginEnd = side
+            topMargin = top
+            // Aceeași înălțime ca sliderul de mers: bara stânga-dreapta e la jumătate, la nivelul lui zero
+            height = FrameLayout.LayoutParams.MATCH_PARENT
+            gravity = Gravity.END
+            bottomMargin = dp(12)
+            if (steering) {
+                width = dp(if (portrait) 220 else 300)
+            } else {
+                width = dp(110)
+            }
+        }
+        binding.remoteHint.setText(
+            if (steering && steeringRange == null) R.string.remote_hint_uncalibrated else R.string.remote_hint
+        )
+        uiHandler.removeCallbacks(remoteTick)
+        if (remote) uiHandler.post(remoteTick) else stopRemote()
+        // Camera doar în modurile care se uită la podea
+        binding.overlay.visibility = if (remote) View.GONE else View.VISIBLE
+        binding.overlay.clear()
+        binding.preview.visibility = if (remote) View.INVISIBLE else View.VISIBLE
+        if (remote) stopCamera()
+        else if (cameraStoppedForRemote && hasPermission(Manifest.permission.CAMERA)) {
+            cameraStoppedForRemote = false
+            startCamera()
+        }
+        renderStatus()
+    }
+
+    private val remoteTick = object : Runnable {
+        override fun run() {
+            if (driveMode != DriveMode.REMOTE) return
+            sendRemote()
+            uiHandler.postDelayed(this, REMOTE_TICK_MS)
+        }
+    }
+
+    /** Valorile sliderelor merg direct la motoare, cu inversările alese, fără impulsuri sau regulator. */
+    private fun sendRemote() {
+        if (driveMode != DriveMode.REMOTE || !hub.isReady) return
+        val l = binding.remoteLeft.value
+        val r = binding.remoteRight.value
+        if (!remoteArmed) {
+            // Nimic de trimis cât timp sliderele stau la zero și hubul nu a fost încă armat
+            if (l == 0 && r == 0) return
+            hub.arm()
+            remoteArmed = true
+        }
+        if (vehicleType == Drivetrain.VehicleType.STEERING) {
+            val range = steeringRange
+            val drive = if (invertB) -l else l
+            if (range == null) {
+                // Direcția nu e calibrată: merge doar tracțiunea
+                hub.setMotors(speedA = 0, speedB = drive)
+            } else {
+                val p = Drivetrain.steerPorts(Drivetrain.SteerDrive(r / 100f, l), range, invertA, invertB)
+                legoHub.setSteerAndDrive(steerPosition = p.steerPosition, speedB = p.speedB)
+            }
+        } else {
+            hub.setMotors(speedA = if (invertA) -l else l, speedB = if (invertB) -r else r)
+        }
+    }
+
+    /** Ieșirea din telecomandă: sliderele la zero, frână. */
+    private fun stopRemote() {
+        uiHandler.removeCallbacks(remoteTick)
+        binding.remoteLeft.release()
+        binding.remoteRight.release()
+        if (remoteArmed) {
+            remoteArmed = false
+            hub.emergencyBrake()
+        }
     }
 
     /** Rulează pe thread-ul de analiză, la fiecare cadru. */
@@ -510,17 +835,66 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
     }
 
     /** Ca onFrame, dar pentru modul linie. */
+    // Diagnostic: cadrele în care poziția liniei sare brusc se salvează pe telefon (cel mult JUMP_PAIRS perechi),
+    // în Android/data/ro.awebdesign.brickpilot/files/jumps
+    private var jumpPairs = 0
+
+    // Diagnostic: cât timp merge singur, un cadru la RUN_CAPTURE_MS (cel mult RUN_CAPTURES), în files/run
+    private var runCaptures = 0
+    private var lastRunCaptureMs = 0L
+
+    private fun captureRun() {
+        if (!autonomous.get() || runCaptures >= RUN_CAPTURES) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastRunCaptureMs < RUN_CAPTURE_MS) return
+        lastRunCaptureMs = now
+        val dir = getExternalFilesDir("run") ?: return
+        runCaptures++
+        lineDetector.saveRecent(dir, String.format(Locale.US, "%d", now))
+        Log.i(TAG, "Cadru salvat $now: ${trackMixer.motion}, linia la %.2f".format(lastLinePos))
+    }
+
+    // Câte cadre la rând nu s-a văzut linia, și unde era ultima dată
+    private var missingFrames = 0
+    private var lastGoodLinePos = Float.NaN
+    private var lossCaptures = 0
+
+    /** Diagnostic: cadrele din clipa în care dispare linia, ca să se vadă ce o face să dispară. */
+    private fun captureLoss() {
+        if (lossCaptures >= JUMP_PAIRS || lastGoodLinePos.isNaN()) return
+        val dir = getExternalFilesDir("lost") ?: return
+        lossCaptures++
+        val tag = String.format(Locale.US, "%d_after_%+.2f", SystemClock.uptimeMillis(), lastGoodLinePos)
+        lineDetector.saveRecent(dir, tag)
+        Log.i(TAG, "Linie pierdută ($tag): ${lineDetector.lastRejects}")
+    }
+
+    private fun captureJump(pos: Float) {
+        val before = lastLinePos
+        if (jumpPairs >= JUMP_PAIRS || pos.isNaN() || before.isNaN() || abs(pos - before) < JUMP_LIMIT) return
+        val dir = getExternalFilesDir("jumps") ?: return
+        jumpPairs++
+        val tag = String.format(Locale.US, "%d_%+.2f_%+.2f", SystemClock.uptimeMillis(), before, pos)
+        lineDetector.saveRecent(dir, tag)
+        Log.i(TAG, "Salt al liniei $before -> $pos, cadre salvate: $tag")
+    }
+
     private fun onLineFrame(r: LineResult) {
         binding.overlay.updateLine(r)
         // Punctul țintit, ca să se vadă unde vrea să ajungă mașina
         val p = if (vehicleType == Drivetrain.VehicleType.STEERING) lineSteer.pursuit else lineFollower.pursuit
         binding.overlay.aim = if (autonomous.get() && !p.aimX.isNaN()) floatArrayOf(p.aimX, p.aimY) else null
+        val pos = LineFollower.position(r)
+        captureJump(pos)
+        captureRun()
         lastLinePos = LineFollower.position(r)
 
         if (autonomous.get()) {
             val now = SystemClock.uptimeMillis()
             if (vehicleType == Drivetrain.VehicleType.STEERING) {
                 sendSteer(lineSteer.decide(r, now))
+            } else if (tracks) {
+                sendTrackLine(r, now)
             } else {
                 sendDrive(lineFollower.decide(r, now))
             }
@@ -529,20 +903,92 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         throttledStatus()
     }
 
+    /**
+     * Șenilata, modul linie: cu banda văzută o urmărește și își notează pașii; fără ea se oprește, reface
+     * pașii înapoi (fiecare inversat: înainte-dreapta-înainte devine înapoi-stânga-înapoi), apoi caută.
+     */
+    private fun sendTrackLine(r: LineResult, now: Long) {
+        // Doar ca să știe unde a fost linia ultima dată (lastSide), pentru căutare
+        lineFollower.decide(r, now)
+        // Un cadru sau două fără linie (mișcat la pornire) nu înseamnă linie pierdută: pe telefon, fiecare astfel
+        // de clipă oprea robotul 0,4 s și îl dădea înapoi, așa că stătea aproape tot timpul pe loc. Linia
+        // contează pierdută doar după LOST_FRAMES cadre la rând; până atunci merge cu ultima poziție bună
+        val nearPos = LineFollower.position(r, TrackMixer.LINE_LOOKAHEAD)
+        if (r.found) {
+            missingFrames = 0
+            lastGoodLinePos = nearPos
+        } else {
+            if (missingFrames == 0) captureLoss()
+            missingFrames++
+        }
+        val lost = !r.found && missingFrames >= LOST_FRAMES
+        val coasting = !r.found && !lost && !lastGoodLinePos.isNaN()
+        val before = trackRecovery.phase
+        val recover = if (coasting) null else trackRecovery.next(r.found, now, trackSearch, lineFollower.lastSide)
+        if (trackRecovery.phase != before) {
+            Log.i(TAG, "Linie: $before -> ${trackRecovery.phase} (pași: ${trackRecovery.stepCount})")
+        }
+        if (recover != null) {
+            trackMixer.reset()
+            sendTracks(recover.a.roundToInt(), recover.b.roundToInt())
+            return
+        }
+        val motionBefore = trackMixer.motion
+        val linePos = if (coasting) lastGoodLinePos else nearPos
+        val p = trackMixer.mixLine(
+            linePos, speedFactor, turnFactor, invertA = false, invertB = false, nowMs = now,
+            yawDeg = yawSensor.yawDeg, yawRateDegS = yawSensor.rateDegS
+        )
+        if (trackMixer.motion != motionBefore) {
+            Log.d(TAG, "Mișcare: ${trackMixer.motion} (linia la %.2f, benzi %s, pas %.0f°, putere %d, giroscop %.0f°, anticipare %.2f s, depășire %.0f°)".format(linePos, r.positions.joinToString(" ") { if (it.isNaN()) "--" else "%.2f".format(it) }, trackMixer.gyroStepDeg, trackMixer.gyroPower, yawSensor.yawDeg, trackMixer.gyroLeadS, trackMixer.lastOvershootDeg))
+        }
+        trackRecovery.record(now, Move(p.a.toFloat(), p.b.toFloat()))
+        sendTracks(p.a, p.b)
+    }
+
+    /** Vitezele logice ale șenilelor (stânga, dreapta) la porturi, cu inversările alese. */
+    private fun sendTracks(left: Int, right: Int) =
+        hub.setMotors(speedA = if (invertA) -left else left, speedB = if (invertB) -right else right)
+
+    // Căutarea șenilatei: rotire pe loc cu puterea din sliderul Turn (dar cel puțin cea care mișcă șenilele),
+    // mers drept cu puterea minimă; LineRecovery le dă în impulsuri scurte
+    private val trackSearch = object : LineRecovery.SearchMoves {
+        override fun turn(side: Int): Move {
+            // Puterea care chiar rotește robotul pe loc (învățată cu giroscopul); 14 nu-l mișca deloc
+            val p = maxOf(trackMixer.gyroPower, TrackMixer.turnPulse(turnFactor).power).toFloat()
+            return Move(side * p, -side * p)
+        }
+
+        override fun forward() = Move(TrackMixer.FORWARD_MIN.toFloat(), TrackMixer.FORWARD_MIN.toFloat())
+        override fun back() = Move(-TrackMixer.FORWARD_MIN.toFloat(), -TrackMixer.FORWARD_MIN.toFloat())
+    }
+
     /** Tipul 2, modul linie: unghiul și viteza vin direct din LineSteerController. */
     private fun sendSteer(s: Drivetrain.SteerDrive) {
         val range = steeringRange ?: return
         val p = Drivetrain.steerPorts(s, range, invertA, invertB)
-        hub.setSteerAndDrive(steerPosition = p.steerPosition, speedB = p.speedB)
+        legoHub.setSteerAndDrive(steerPosition = p.steerPosition, speedB = p.speedB)
     }
 
-    private fun sendDrive(d: Avoider.Drive) {
+    // Doar pentru jurnal: ultima comandă de mers scrisă în logcat
+    private var lastLoggedDrive: Drive? = null
+
+    private fun sendDrive(d: Drive) {
         if (vehicleType == Drivetrain.VehicleType.STEERING) {
             val range = steeringRange ?: return
             val p = Drivetrain.toSteerPorts(d, range, invertA, invertB, steerGain)
-            hub.setSteerAndDrive(steerPosition = p.steerPosition, speedB = p.speedB)
+            legoHub.setSteerAndDrive(steerPosition = p.steerPosition, speedB = p.speedB)
         } else {
-            val p = Drivetrain.toPorts(d, invertA, invertB)
+            // Șenilata CaDA virează rotindu-se pe loc, cu șenilele în sensuri opuse
+            val p = if (tracks) {
+                trackMixer.mix(d, speedFactor, turnFactor, invertA, invertB, SystemClock.uptimeMillis())
+            } else {
+                Drivetrain.toPorts(d, invertA, invertB)
+            }
+            if (useCada && d != lastLoggedDrive) {
+                lastLoggedDrive = d
+                Log.d(TAG, "Drive $d (inv A $invertA, inv B $invertB) -> stânga ${p.a}, dreapta ${p.b}")
+            }
             hub.setMotors(speedA = p.a, speedB = p.b)
         }
     }
@@ -572,19 +1018,42 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
     private fun showPairingDialog() {
         AlertDialog.Builder(this)
             .setTitle(R.string.pairing_title)
-            .setMessage(R.string.pairing_msg)
-            .setPositiveButton(R.string.pairing_go) { _, _ -> hub.connect() }
+            .setMessage(if (useCada) R.string.pairing_msg_cada else R.string.pairing_msg)
+            .setPositiveButton(R.string.pairing_go) { _, _ -> findHub() }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
-    override fun onStateChanged(state: HubController.State, message: String) {
+    /** Caută hubul controllerului ales: LEGO după serviciu, CaDA după nume. */
+    private fun findHub() {
+        hubText = "Hub: searching..."
+        finder.start(hub.type, listener = this)
+        updateButtons()
+        renderStatus()
+    }
+
+    override fun onHubFound(device: BluetoothDevice, type: HubType, name: String) {
+        Log.i(TAG, "Hub found: $name (${type.displayName})")
+        hubText = "Hub: found $name"
+        hub.connectTo(device)
+        updateButtons()
+        renderStatus()
+    }
+
+    override fun onFindFailed(message: String) {
+        hubText = "Hub: $message"
+        updateButtons()
+        renderStatus()
+    }
+
+    override fun onStateChanged(state: MotorHub.State, message: String) {
         hubText = "Hub: $message"
         Log.i(TAG, "Hub $state, car type $vehicleType")
-        if (state != HubController.State.READY) {
+        if (state != MotorHub.State.READY) {
             autonomous.set(false)
+            remoteArmed = false
             stopCalibration()
-            if (state == HubController.State.DISCONNECTED) {
+            if (state == MotorHub.State.DISCONNECTED) {
                 attachedPorts.clear()
             }
         } else if (vehicleType == Drivetrain.VehicleType.STEERING) {
@@ -600,7 +1069,7 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         steeringRange = null
         steerText = "steering: calibrating..."
         Log.i(TAG, "Steering calibration started")
-        hub.subscribeFine(HubController.PORT_A)
+        legoHub.subscribeFine(LegoHubController.PORT_A)
         calibrator.start(SystemClock.uptimeMillis())
         uiHandler.removeCallbacks(calibrationTick)
         uiHandler.postDelayed(calibrationTick, CALIBRATION_TICK_MS)
@@ -623,14 +1092,15 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
     }
 
     private inner class CalibrationOutput : SteeringCalibrator.Output {
-        override fun runSteer(speed: Int, maxPower: Int) = hub.runLimited(HubController.PORT_A, speed, maxPower)
-        override fun brakeSteer() = hub.brakePort(HubController.PORT_A)
-        override fun requestSteerPosition() = hub.requestPosition(HubController.PORT_A)
+        override fun runSteer(speed: Int, maxPower: Int) = legoHub.runLimited(LegoHubController.PORT_A, speed, maxPower)
+        override fun brakeSteer() = legoHub.brakePort(LegoHubController.PORT_A)
+        override fun requestSteerPosition() = legoHub.requestPosition(LegoHubController.PORT_A)
         override fun onEndFound(position: Int) { Log.i(TAG, "Steering end at $position°") }
-        override fun centerSteer(position: Int) = hub.moveTo(HubController.PORT_A, position)
+        override fun centerSteer(position: Int) = legoHub.moveTo(LegoHubController.PORT_A, position)
 
         override fun onCalibrated(range: SteeringRange) {
             steeringRange = range
+            updateRemotePanel()
             steerText = "steering ±${range.half}°"
             Log.i(TAG, "Steering calibrated: center ${range.center}, ±${range.half}°")
             updateButtons()
@@ -653,15 +1123,30 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         }
     }
 
+    /** Fiecare hub are listenerul lui; evenimentele hubului nefolosit acum se ignoră. */
+    private inner class HubEvents(private val cada: Boolean) : MotorHub.Listener {
+        override fun onStateChanged(state: MotorHub.State, message: String) {
+            if (cada == useCada) this@MainActivity.onStateChanged(state, message)
+        }
+
+        override fun onPortAttached(port: Int, typeId: Int, attached: Boolean) {
+            if (cada == useCada) this@MainActivity.onPortAttached(port, typeId, attached)
+        }
+
+        override fun onEncoder(port: Int, degrees: Int) {
+            if (cada == useCada) this@MainActivity.onEncoder(port, degrees)
+        }
+    }
+
     override fun onPortAttached(port: Int, typeId: Int, attached: Boolean) {
-        if (port > HubController.PORT_D) return
+        if (port > LegoHubController.PORT_D) return
         if (attached) attachedPorts.add(port) else attachedPorts.remove(port)
         renderStatus()
     }
 
     // Doar calibrarea direcției folosește encoderul, iar acolo doar motorul A
     override fun onEncoder(port: Int, degrees: Int) {
-        if (port == HubController.PORT_A && calibrator.isRunning) calibrator.onPosition(degrees, SystemClock.uptimeMillis())
+        if (port == LegoHubController.PORT_A && calibrator.isRunning) calibrator.onPosition(degrees, SystemClock.uptimeMillis())
     }
 
     // ---------------- Cameră ----------------
@@ -677,6 +1162,19 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         val rotation = binding.root.display?.rotation ?: return
         previewUseCase?.targetRotation = rotation
         analysisUseCase?.targetRotation = rotation
+    }
+
+    /** Telecomanda nu are nevoie de cameră: o închidem de tot (fără imagine și fără analiză). */
+    private fun stopCamera() {
+        cameraStoppedForRemote = true
+        if (!cameraStarted) return
+        cameraStarted = false
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            future.get().unbindAll()
+            previewUseCase = null
+            analysisUseCase = null
+        }, ContextCompat.getMainExecutor(this))
     }
 
     private fun startCamera() {
@@ -711,7 +1209,13 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
             analysis.setAnalyzer(cameraExecutor) { image ->
                 val ageNs = SystemClock.elapsedRealtimeNanos() - image.imageInfo.timestamp
                 val start = SystemClock.uptimeMillis()
-                if (driveMode == DriveMode.LINE) lineDetector.analyze(image) else analyzer.analyze(image)
+                when (driveMode) {
+                    DriveMode.LINE -> lineDetector.analyze(image)
+                    // Cadrele care mai vin până se închide camera nu se analizează: altfel grila detectorului de
+                    // podea rămânea pe ecran și apărea la întoarcerea în modul linie
+                    DriveMode.REMOTE -> image.close()
+                    else -> analyzer.analyze(image)
+                }
                 frameStats(ageNs / 1_000_000, SystemClock.uptimeMillis() - start)
             }
             previewUseCase = preview
@@ -782,7 +1286,7 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
 
     private fun onPermissionsResult() {
         if (hasPermission(Manifest.permission.CAMERA)) {
-            if (!cameraStarted) startCamera()
+            if (!cameraStarted && driveMode != DriveMode.REMOTE) startCamera()
         } else {
             showPermissionDialog(R.string.perm_camera_msg)
             return
@@ -816,13 +1320,39 @@ class MainActivity : AppCompatActivity(), HubController.Listener {
         private const val PREFS = "brickpilot"
         private const val KEY_THRESHOLD = "threshold"
         private const val KEY_SPEED = "speed"
+        private const val KEY_TURN_SPEED = "turn_speed"
+        private const val KEY_SPEED_PCT = "speed_pct"
+        private const val KEY_TURN_PCT = "turn_pct"
+        private const val SLIDER_MIN_FACTOR = 0.4f
+        private const val SLIDER_MAX_FACTOR = 2f
+        private const val STEER_MIN_PCT = 50
+        private const val STEER_MAX_PCT = 150
+        private const val STEER_DEFAULT_PCT = 100
         private const val KEY_DRIVE_MODE = "drive_mode"
+
+        // Temporar doar modul linie; ocolirea și urmărirea obstacolelor revin când adăugăm aici
+        // DriveMode.AVOID și DriveMode.FOLLOW
+        private val ENABLED_MODES = listOf(DriveMode.LINE, DriveMode.REMOTE)
+
+        // Telecomanda retrimite comanda des, ca paza hubului (400 ms fără comandă = frână) să nu oprească motoarele
+        private const val REMOTE_TICK_MS = 100L
+        private const val JUMP_LIMIT = 0.3f
+        private const val JUMP_PAIRS = 15
+        // Linia contează pierdută doar după atâtea cadre la rând fără ea (~0,2 s)
+        private const val LOST_FRAMES = 6
+        private const val RUN_CAPTURE_MS = 500L
+        private const val RUN_CAPTURES = 80
         // Chei noi: setările vechi presupuneau A = dreapta și nu mai sunt valabile
         private const val KEY_INV_A = "inv_a_left"
         private const val KEY_INV_B = "inv_b_right"
         private const val KEY_INV_STEER = "inv_a_steer"
         private const val KEY_INV_DRIVE = "inv_b_drive"
         private const val KEY_VEHICLE = "vehicle_type"
+        private const val KEY_CONTROLLER = "controller"
+        private const val CONTROLLER_LEGO = "lego"
+        private const val CONTROLLER_CADA_TRACKED = "cada_c8300x"
+        private const val KEY_INV_CADA_A = "inv_cada_left"
+        private const val KEY_INV_CADA_B = "inv_cada_right"
         private const val KEY_STEER_GAIN = "steer_gain"
         private const val KEY_LEARN_GAIN = "learn_gain_v2"
         private const val KEY_LEARN_SPEED = "learn_speed_v2"

@@ -4,6 +4,7 @@ An Android app that turns a phone into the brain of a LEGO Technic robot car.
 The phone looks at the floor through its rear camera, finds obstacles, a line or an object with
 OpenCV, and drives the motors of a hub over Bluetooth LE. Tested with the Technic Hub 88012; the
 Powered Up Hub 88009 and the BOOST Move Hub 88006 use the same protocol but have not been tried.
+It also drives the **CaDA C83001 / C83002 / C83003** tracked vehicle (see "CaDA C83001 / C83002 / C83003").
 
 Current version: **1.5.0** (versionCode 6).
 
@@ -14,23 +15,42 @@ Two kinds of car are supported:
 
 ## Code layout
 
-| File | Role |
-|---|---|
-| `HubController.kt` | BLE: scan, GATT, write queue, watchdog, LWP messages |
-| `FloorAnalyzer.kt` | Vision (OpenCV): cleaned 9x7 grid in YUV, floor reference, free[3], distance to the wall ahead |
-| `GroundView.kt` | Perspective transform to a top-down view of the floor |
-| `PurePursuit.kt` | Line mode: aims at a point on the line ahead and gives the arc to drive |
-| `Avoider.kt` | Decision: drive, slow down, spin in place, motor mixing |
-| `LineDetector.kt` | Vision for line mode (OpenCV): finds the black line, rejects seams, shadows and stains |
-| `CommandHistory.kt` | Last driving commands, replayed backwards to return to the line |
-| `ObjectTracker.kt` | Follow mode: recognises the target by its colour and tracks it |
-| `LineFollower.kt` | Type 1 line mode: pure pursuit, PD controller as fallback, return and search when the line is lost |
-| `ObjectFollower.kt` | Decision for follow mode: turns towards the closest object, keeps the distance |
-| `Drivetrain.kt` | Turns a drive command into port commands: differential (type 1) or steering + drive (type 2) |
-| `LineSteerController.kt` | Type 2 line mode: pure pursuit, position controller as fallback, auto slow-down, learning |
-| `SteeringCalibrator.kt` | Type 2: finds both steering end stops and the straight-ahead center |
-| `GridOverlayView.kt` | Grid drawn over the camera preview |
-| `MainActivity.kt` | Glue: UI, permissions, camera, car type |
+The code is split into Gradle libraries. Each one has a single job and depends only on the
+libraries below it; the app (`:app`) only wires them together.
+
+```
+app
+├── pilot:avoid   → drive
+├── pilot:line    → drive, vision:line → vision:common (OpenCV, CameraX)
+├── pilot:target  → drive, vision:target → vision:floor → vision:common
+├── hub:lego      → hub:api
+└── hub:cada      → hub:api, drive
+```
+
+| Library | Package | Contents |
+|---|---|---|
+| `drive` | `…drive` | Common driving types, pure Kotlin. `Drive` (forward/turn command every behaviour produces), `Drivetrain` (differential mixing, steering + drive ports), `SteeringCalibrator` (type 2 end stops and center), `LineRecovery` (line lost: redo the last steps backwards, then search) |
+| `hub/api` | `…hub` | The standard every motor controller follows: `MotorHub` (connect, arm, setMotors, brake, LED, states and events), `HubType` (how a hub is recognised in a BLE scan and created), `HubFinder` (scan for a given `HubType`) |
+| `hub/lego` | `…hub.lego` | `LegoHubController` (LEGO Technic Hub 88012, LWP: GATT, write queue, watchdog, encoder, steering motor) and `LegoHubType` |
+| `hub/cada` | `…hub.cada` | `CadaHubController` (CaDA hub, FFF0/FFF2 motor and light frames, watchdog), `CadaHubType`, `TrackMixer` (tracked vehicle: straight or spin in place, tuned to CaDA motor power) |
+| `vision/common` | `…vision` | `GroundView`: perspective transform to a top-down view of the floor |
+| `vision/line` | `…vision.line` | `LineDetector` / `LineResult`: finds the black line, rejects seams, shadows and stains |
+| `vision/floor` | `…vision.floor` | `FloorAnalyzer` / `FloorResult`: cleaned 9x7 grid in YUV, floor reference, free[3], distance to the wall ahead |
+| `vision/target` | `…vision.target` | `ObjectTracker` / `TrackedTarget`: recognises the target by its colour and tracks it |
+| `pilot/avoid` | `…pilot.avoid` | `Avoider`: drive, slow down, spin in place, escape corners (pure Kotlin) |
+| `pilot/line` | `…pilot.line` | `PurePursuit`, `LineFollower` (type 1), `LineSteerController` (type 2) |
+| `pilot/target` | `…pilot.target` | `ObjectFollower`: turns towards the closest object, keeps the distance |
+| `test-support` | `…testing` | `OpenCvForTests`: loads the desktop OpenCV for host unit tests |
+| `app` | `ro.awebdesign.brickpilot` | `MainActivity` (UI, permissions, camera, car type), `GridOverlayView` |
+
+Rules that keep it tidy:
+
+- A behaviour (`pilot/*`) turns what a detector (`vision/*`) sees into a `Drive`; it never talks to a hub.
+- A controller (`hub/*`) only knows `MotorHub`; it never sees the camera.
+- A new controller is a new `hub/<name>` library with a `MotorHub` implementation and a `HubType` object;
+  `HubFinder` and the app need no changes beyond offering it in the controller picker.
+- Unit tests live next to the library they test; tests that combine several libraries (whole car
+  simulations) stay in `app/src/test`.
 
 ## Build
 
@@ -44,8 +64,8 @@ Needs JDK 17 and Android SDK 36 (`local.properties` points to the SDK). Vision u
 (`org.opencv:opencv`, native libraries for ARM phones only); the host unit tests run the same vision
 code with `org.openpnp:opencv`.
 
-Tests: `./gradlew testDebugUnitTest`. They cover the vision on synthetic images and on real frames from
-a phone (`app/src/test/resources/frames`), and the driving on simulated cars. They do not replace a
+Tests: `./gradlew test` (every library). They cover the vision on synthetic images and on real frames from
+a phone (`vision/line/src/test/resources/frames`), and the driving on simulated cars. They do not replace a
 run on the real car: the camera perspective and the car geometry are estimates.
 
 ## Google Play
@@ -106,6 +126,46 @@ does not calibrate on CONNECT or cannot turn, check first that this button says 
 - **A = rear left motor**, **B = rear right motor**. The car turns by driving the wheels at different
   speeds and spins in place when needed.
 - Checkboxes **Inv. A left** (checked by default) and **Inv. B right** (unchecked by default).
+- The **Speed** and **Turn** sliders go from 0 % (slowest) to 100 % (fastest).
+- The **Turn** slider sets how hard the car turns, independently of the **Speed** slider, because the
+  force a turn needs depends on the wheelbase. It applies to every type 1 car, whatever the controller.
+
+### CaDA C83001 / C83002 / C83003 (tracked)
+
+On the first start the app asks for the **controller** first: a LEGO hub or the CaDA hub. LEGO then asks
+for the car type (type 1 differential or type 2 steering). CaDA has only one vehicle, the tracked
+C8300x, so there is no second question; the corner button reads **CaDA · TRACKS** and opens the
+controller picker again. (An earlier "CaDA on wheels" option was removed; `CadaWheelsTest.kt` still
+covers the smooth wheel steering it used.)
+On **CONNECT** the app searches only for the chosen controller: a LEGO hub by the LWP service it
+announces, the CaDA hub by its name (`CaDA PAIR ...`).
+
+- **Steering like a tracked vehicle** (`TrackMixer.kt`): it drives straight, and in a curve it spins in
+  place with the tracks running in opposite directions: to the left the right track goes forward and the
+  left one backward, to the right the other way round. It spins only when the turn it needs is at least
+  as large as its forward motion, and goes back to straight below about a third of it; each state is held
+  for at least 250 ms so the motors have time to start. Small and medium corrections stay straight:
+  spinning for every correction (from a quarter, as before) made it zig-zag on a straight line. These
+  thresholds were chosen with the closed-loop simulation in `TrackDriveTest.kt` (straight line, 25 cm and
+  40 cm curves, slow and fast). After getting back to the line it drives at the lowest power for 3 s.
+  The status shows the motion, for example `AUTO FOLLOW PIVOT_LEFT`.
+- Turn the hub on and **switch off its remote**, then tap **CONNECT**. The phone takes the place of
+  the remote.
+- Motor 1 is the left wheel (A), motor 2 the right wheel (B). Both invert boxes start unchecked.
+- The motors do not turn below about 60 % of their range, so every speed above zero starts there.
+  On the tracked vehicle both sliders work the same way, each on its own motion: **Speed** on
+  driving straight, **Turn** on spinning in place; neither changes the other. In the lower half of a
+  slider the car uses the lowest power (`0xCC`) in pulses (0.4 s for driving, 0.3 s for spinning); the
+  share of time it moves grows from 30 % just above 0 % to continuous at 50 %, and the pauses also let
+  the camera see the effect of each pulse. The upper half raises the power, up to `0xFF` for driving
+  and a little less for spinning. At 0 % that motion is not done at all.
+- **Line lost**: see *Getting back to the line* below.
+- The hub has no colored LED: its lights turn on while the car drives on its own (START) and off on STOP.
+- Protocol, captured from the official CaDA app: frames are written without response to
+  characteristic `FFF2` of service `FFF0`. Motors: `33 49 F0 <m1> F0 <m2> FF×8 <sum> CC` with
+  `0x80` = stop, `0xFF` / `0x00` = full forward / reverse. Lights:
+  `33 50 03 01 00 <0|1> 04 01 00 <0|1> <sum> CC`. `<sum>` is the sum of the bytes between `33` and it.
+  The tools in `tools/` (`cada_discover.py`, `cada_protocol.py`, `btsnoop_parse.py`) were used to find it.
 
 ### Type 2, steering
 
@@ -156,13 +216,28 @@ time and the steering calibration results.
 
 ## Line mode (follows a black line)
 
-The purple button under CONNECT cycles through the three modes: **MODE: OBSTACLES**, **MODE: LINE**,
-**MODE: FOLLOW**. The mode is saved. Changing the mode while driving stops the robot.
+## Remote mode (test the motors)
 
-- The line: black electrical tape or black adhesive tape, at least about 6-8 mm wide, on a lighter
-  floor. It must be really dark: under 55% of the floor brightness. On dark parquet a black line may
-  not qualify. The minimum width is estimated from real frames and depends on how high the phone is
-  mounted.
+**MODE: REMOTE** turns the phone into a remote control, to check each motor on its own. The camera is
+closed and the screen stays in landscape. Each slider sends its value (-100..100) straight to its motor,
+with the invert boxes applied and no pulses or controller in between; let go and it springs back to 0 and
+the motor stops. The command is resent every 100 ms while a slider is held, so the hub's 400 ms watchdog
+does not brake.
+
+- Tracked vehicle (CaDA) and type 1: two vertical sliders, left screen edge = left track / wheel (A),
+  right screen edge = right track / wheel (B).
+- Type 2: vertical slider on the left = drive (B), horizontal slider on the right = steering (A), at the
+  height of the drive slider's zero. Steering works once it is calibrated; until then only the drive does.
+
+For now line mode and remote mode are the only modes: the obstacle and follow modes are switched off (`ENABLED_MODES`
+in `MainActivity.kt`; add `DriveMode.AVOID` and `DriveMode.FOLLOW` back to bring them back, and the
+purple button under CONNECT cycles through them again).
+
+- The line: a **black band**, on a lighter floor. The reference is
+  `vision/line/src/test/resources/frames/black_band_reference.jpg`: about 6.5% of the frame width at
+  the bottom of the picture (`BAND_WIDTH`). A band down to 70% of that is still accepted
+  (`MIN_BAND_RATIO`); thin tape, parquet joints and scratches are not. It must be really dark: under 55%
+  of the floor brightness, with glare on the band allowed down to 80% next to the black part.
 - On screen the line found is drawn in yellow from the bottom up; below the thin horizontal line is
   the area that is analysed. While driving, a cyan circle marks the point on the line the car is
   aiming at. A red frame around the image means the line is not visible.
@@ -170,18 +245,29 @@ The purple button under CONNECT cycles through the three modes: **MODE: OBSTACLE
   - **two darkness checks**: a pixel counts as line when it is darker than the floor right around it
     (adaptive threshold) and also really black, under 55% of the floor brightness. Parquet joints,
     shadows and grey planks fail this, so they do not merge with the line even when it crosses them;
-  - **morphological clean-up**: parquet joints and isolated dots are removed;
-  - **connected components**: the line is one long object, not thinner than `MIN_THICKNESS`. Stains
-    and short pieces (less than a fifth of the analysed height), thick blobs (shadows, furniture) and
-    the edge of a shadow coming into the picture (dark on one side only) are rejected;
+  - **only band-wide areas survive**: in horizontal strips, a dark area is kept only where an ellipse
+    of 70% of the band width fits in it. The ellipse shrinks towards the top with the perspective and
+    fits the band whichever way it turns, so curves stay whole, while parquet joints (even one touching
+    the band), scratches and small spots disappear;
+  - **it must look like a band**: on every row the width across the band is measured, corrected for
+    how much the band leans there. The median must be the band width (70% .. 3.5×) and most rows must
+    agree with it, i.e. the two edges run parallel, also around a curve;
+  - **connected components**: stains and short pieces (less than a fifth of the analysed height),
+    thick blobs (shadows, furniture) and the edge of a shadow coming into the picture (dark on one
+    side only) are rejected;
   - once a line is followed its thickness is remembered, so a much thinner seam cannot replace it
     when the line leaves the picture;
   - among the candidates, the one that starts right in front of the robot and is closest to where the
     line was in the previous frame wins, so a second line at the side does not steal the robot;
   - the chosen line is turned into a **top-down view** of the floor (perspective transform,
     `GroundView.kt`), so the controller knows its real shape, not the one squeezed by perspective.
-  - in a sharp or U-shaped curve the line is followed from the bottom up, on the branch in front of
-    the car.
+  - the band is **followed along its length**, not read row by row: starting where it enters at the
+    bottom, it steps along the middle of the band in whatever direction it goes, also around a right
+    angle or a U-turn, and never walks back over itself. The positions the controllers use are taken
+    along this path, so a band that turns hard to the left shows up as moving to the left. (Read row by
+    row, an almost horizontal band gave the middle of the horizontal piece on every row: the line looked
+    centred or even on the wrong side, and the car drove on, lost it, backed up and did it again.)
+    `SharpTurnTest.kt` checks this on a real screenshot of such a corner.
 - **Pure pursuit** (`PurePursuit.kt`): the car aims at the point on the line that lies a certain
   distance ahead and drives the circular arc through it. The distance grows with speed, so at high
   speed the car aims further and turns more smoothly; in a curve the point is to the side, so the car
@@ -213,15 +299,38 @@ steering motor, play in the mechanism). On top of pure pursuit, the controller:
 - **remembers** what it learned: the values are saved when you press STOP and loaded on the next
   start. The status line shows `learned steer N% speed N%`. **Long-press the "Steer" label** to reset
   them to 100%.
-- when the line leaves the image, it reverses along the path it just drove, with the same wheel
-  angles, until the line is back in view (at most 2.5 s). If that is not enough, it drives slowly
-  forward with the wheels turned towards the side where it saw the line last, for at most 1.5 s,
-  then stops. The status shows `AUTO RETRACE`, `AUTO SEARCH` or `AUTO LOST`.
+- when the line leaves the image, it gets back to it as described in *Getting back to the line*.
+
+### Getting back to the line
+
+All cars use the same logic (`LineRecovery.kt` in the `drive` library):
+
+- While it sees the line, the robot remembers its last `MAX_STEPS` (12) **steps**. A step is one
+  maneuver with its duration: forward, back, spin left or right, arc left or right (type 2: wheels left,
+  straight or right, forward or back). Small corrections within one maneuver do not make new steps, and
+  the pauses between the tracked vehicle's pulses do not count.
+- When the line is lost it stops for 0.4 s (`PAUSE`), then **redoes the steps backwards, newest first,
+  for the same time** (`RETRACE`):
+  - tracked vehicle and type 1: every step reversed, so *forward, right, forward* becomes
+    *back, left, back*;
+  - type 2: the same wheel angle with the speed reversed, so *forward, right, forward* becomes
+    *back, back with the wheels right, back*: the car reverses along the same arc.
+- As soon as the line is seen in two frames in a row it follows again. The steps already redone are
+  used up, the rest stays, so if it loses the line again it carries on from there. A single false frame
+  does not end the retrace. The steps are redone exactly as they were driven, pulses and pauses
+  included: squeezed into one continuous move, the tracks would turn much further than on the way out.
+- If the steps run out without the line (`SEARCH`): it turns in short pulses towards the side where
+  the line was last, then twice as far to the other side, then back, with a short stop after each pulse
+  so the camera can look. Then it tries short random moves (spin left or right, a little forward or back), each followed by
+  a stop. Type 2 cannot spin, so it turns by reversing with the wheels the other way.
+- After 15 s of searching (`SEARCH_MS`) it stops (`LOST`).
+
+The status shows `AUTO PAUSE`, `AUTO RETRACE`, `AUTO SEARCH` or `AUTO LOST`.
 
 The **Speed** and **Steer** sliders still apply. Start with Speed at 60..80% and Steer at 180%, then
 raise the speed step by step; if it still swings, lower Steer.
 
-These behaviours are checked by simulations in `app/src/test/.../LineSteerTest.kt` and
+These behaviours are checked by simulations in `pilot/line/src/test/.../LineSteerTest.kt` and
 `DiffPursuitTest.kt`: car models with the real delay, a rate-limited steering motor, play in the
 mechanism (type 2) or motors that need time to reach speed (type 1), on a straight line and on a
 1 m radius curve, with and without detection noise. In those models pure pursuit stays within about
@@ -237,9 +346,11 @@ Tuning:
 - `LineSteerController.kt` (type 2): `K_PURSUIT` (arc to wheel angle), `SLOWDOWN`, `STEER_SLOWDOWN`,
   and the learning limits `MIN_LEARNED_GAIN`, `MIN_LEARNED_SPEED`;
 - `LineFollower.kt` (type 1): `PURSUIT_TRACK` (arc to wheel speed difference), `SLOWDOWN`,
-  `SEARCH_MS`, `SEARCH_TURN`;
-- `LineDetector.kt`: `MIN_THICKNESS` (thinnest accepted line; raise it if seams are still taken for
-  the line, lower it if a thin line is not found), `DARK_RATIO` (how black the line must be),
+  `SEARCH_TURN`, `SEARCH_FORWARD`;
+- `LineRecovery.kt`: `MAX_STEPS` (how many steps it redoes), `PAUSE_MS`, `SWEEP_MS`, `SEARCH_MS`;
+- `LineDetector.kt`: `BAND_WIDTH` (band width at the bottom of the picture; it depends on how high
+  the phone is mounted), `MIN_BAND_RATIO` (raise it if seams are still taken for the band, lower it if
+  the band is lost), `DARK_RATIO` / `WEAK_RATIO` (how black the band and its glare must be),
   `ADAPTIVE_C` (how much darker than its surroundings a pixel must be), `MIN_SPAN` (shortest accepted
   piece of line), `MAX_THICKNESS`, `SIDE_CONTRAST`, `ROI_TOP`.
 

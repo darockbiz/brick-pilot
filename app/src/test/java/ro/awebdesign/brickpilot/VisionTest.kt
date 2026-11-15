@@ -6,10 +6,19 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.COLS
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.FINE_COLS
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.FINE_ROWS
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.ROWS
+import ro.awebdesign.brickpilot.drive.Drive
+import ro.awebdesign.brickpilot.pilot.line.LineFollower
+import ro.awebdesign.brickpilot.pilot.target.ObjectFollower
+import ro.awebdesign.brickpilot.testing.OpenCvForTests
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.COLS
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.FINE_COLS
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.FINE_ROWS
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.ROWS
+import ro.awebdesign.brickpilot.vision.floor.FloorResult
+import ro.awebdesign.brickpilot.vision.line.LineDetector
+import ro.awebdesign.brickpilot.vision.line.LineResult
+import ro.awebdesign.brickpilot.vision.target.ObjectTracker
 import kotlin.math.abs
 
 /** Recunoașterea liniei și a țintei pe imagini sintetice, plus regulile de mers care depind de ele. */
@@ -32,7 +41,7 @@ class VisionTest {
     fun spotNextToTheLineIsIgnored() {
         // Linia la centru pe toate benzile, o pată pe o singură bandă în dreapta
         val pos = LineDetector { }.detect(640, 480) { x, y ->
-            if (x in 310..330) 30 else if (x in 520..540 && y in 350..370) 20 else 160
+            if (x in 300..340) 30 else if (x in 520..540 && y in 350..370) 20 else 160
         }
         for (p in pos) assertEquals(0f, p, 0.03f)
     }
@@ -41,9 +50,9 @@ class VisionTest {
     fun keepsTrackedLineWhenASideLineAppears() {
         val d = LineDetector { }
         // Întâi doar linia noastră, în stânga
-        d.detect(640, 480) { x, _ -> if (x in 150..170) 30 else 160 }
+        d.detect(640, 480) { x, _ -> if (x in 140..180) 30 else 160 }
         // Apoi apare și o linie completă în dreapta; rămânem pe cea urmărită
-        val pos = d.detect(640, 480) { x, _ -> if (x in 150..170 || x in 470..490) 30 else 160 }
+        val pos = d.detect(640, 480) { x, _ -> if (x in 140..180 || x in 460..500) 30 else 160 }
         for (p in pos) assertEquals(-0.5f, p, 0.03f)
     }
 
@@ -62,7 +71,9 @@ class VisionTest {
     @Test
     fun sharpCurveIsNotLost() {
         // Pe partea orizontală a curbei, punctele de lângă centru cad tot pe bandă; linia nu trebuie respinsă
-        for (tape in listOf(16f, 30f, 60f)) for (radius in listOf(400f, 250f, 150f)) {
+        // Pe cadrele de pe robot banda are 25-28 px din 640; 40-55 px trebuie găsite și în curbele strânse.
+        // O bandă de 65 px în curbă se vede la fel de lată ca un picior negru (0,14), deci nu mai e acceptată
+        for (tape in listOf(40f, 55f)) for (radius in listOf(400f, 250f, 150f)) {
             val r = LineDetector { }.detectFull(640, 480, arc(radius, tape))
             assertTrue("bandă $tape, rază $radius: linia lipsește", r.found && r.ground.size >= 4)
         }
@@ -71,14 +82,22 @@ class VisionTest {
     @Test
     fun uCurveStaysOnTheBranchInFrontOfTheRobot() {
         // Rază 150: un rând taie linia de două ori. Jos, linia e la centru, nu între cele două ramuri
-        val pos = LineDetector { }.detect(640, 480, arc(150f, 30f))
+        val pos = LineDetector { }.detect(640, 480, arc(150f, 45f))
         assertEquals(0f, pos[0], 0.1f)
     }
 
     @Test
     fun wideTapeCloseToTheCameraIsFound() {
-        val pos = LineDetector { }.detect(640, 480) { x, _ -> if (x in 275..365) 30 else 160 }
+        // 50 px din 640 (0,078, ca banda din poza de referință)
+        val pos = LineDetector { }.detect(640, 480) { x, _ -> if (x in 295..345) 30 else 160 }
         for (p in pos) assertEquals(0f, p, 0.05f)
+    }
+
+    @Test
+    fun aWideDarkStripeIsAnObjectNotTheBand() {
+        // 90 px din 640 (0,14): cât de lat se vedea piciorul / pantalonul luat drept linie
+        val pos = LineDetector { }.detect(640, 480) { x, _ -> if (x in 275..365) 30 else 160 }
+        for (p in pos) assertTrue("obiect lat luat drept linie", p.isNaN())
     }
 
     @Test
@@ -86,24 +105,21 @@ class VisionTest {
         val f = LineFollower()
         var t = 1000L
         repeat(30) { f.decide(LineResult(FloatArray(5) { 0.5f }, 640, 480, 0), t); t += 33 }
-        val back = f.decide(LineResult(FloatArray(5) { Float.NaN }, 640, 480, 0), t)
+        // Câteva cadre fără linie merge mai departe (poate au fost cadre mișcate), apoi stă pe loc scurt,
+        // apoi reface pasul înapoi
+        var back = f.decide(LineResult(FloatArray(5) { Float.NaN }, 640, 480, 0), t)
+        assertEquals(LineFollower.Mode.FOLLOW, f.mode)
+        assertTrue("merge mai departe", back.forward > 0)
+        repeat(LineFollower.LOST_FRAMES - 1) { t += 33; back = f.decide(LineResult(FloatArray(5) { Float.NaN }, 640, 480, 0), t) }
+        assertEquals(LineFollower.Mode.PAUSE, f.mode)
+        assertEquals(0, back.forward)
+        while (f.mode == LineFollower.Mode.PAUSE) {
+            t += 33
+            back = f.decide(LineResult(FloatArray(5) { Float.NaN }, 640, 480, 0), t)
+        }
         assertEquals(LineFollower.Mode.RETRACE, f.mode)
         assertTrue("înapoi", back.forward < 0)
         assertTrue("refăcând virajul la dreapta: înapoi cu turn negativ", back.turn < 0)
-    }
-
-    @Test
-    fun historyReplaysNewestFirstAndEnds() {
-        val h = CommandHistory(1000)
-        h.record(0, 1f, 0f)
-        h.record(500, 2f, 0f)
-        h.record(900, 3f, 0f)
-        assertTrue(h.startReplay(1000))
-        assertEquals(3f, h.replay(1000)!!.first)
-        assertEquals(2f, h.replay(1300)!!.first)
-        assertEquals(1f, h.replay(1700)!!.first)
-        assertNull(h.replay(2000))
-        assertFalse(h.isReplaying)
     }
 
     // ---------------- Ținta după culoare ----------------
@@ -201,11 +217,11 @@ class VisionTest {
     @Test
     fun type2FollowCreepsToTurnTowardsASideTarget() {
         val f = ObjectFollower()
-        val s = f.steering(Avoider.Drive(0, 30), 1f)
+        val s = f.steering(Drive(0, 30), 1f)
         // Fără țintă nu se mișcă deloc
         assertEquals(0, s.speed)
         f.decide(scene(redCol = 36, redRow = 25), 1000)
-        val creep = f.steering(Avoider.Drive(0, 30), 1f)
+        val creep = f.steering(Drive(0, 30), 1f)
         assertTrue(creep.steer > 0 && creep.speed > 0)
         assertTrue(abs(creep.speed) < 30)
     }

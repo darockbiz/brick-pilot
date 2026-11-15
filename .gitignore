@@ -7,3 +7,5 @@ local.properties
 keystore.properties
 upload-keystore.jks
 *.jks
+tools/logs/
+__pycache__/

@@ -8,12 +8,16 @@ import android.graphics.RectF
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.View
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.COLS
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.REF_COUNT
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.REF_FIRST_COL
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.ROWS
+import ro.awebdesign.brickpilot.vision.floor.FloorAnalyzer.Companion.TOP_IGNORE
+import ro.awebdesign.brickpilot.vision.floor.FloorResult
+import ro.awebdesign.brickpilot.vision.line.LineDetector
+import ro.awebdesign.brickpilot.vision.line.LineResult
+import ro.awebdesign.brickpilot.vision.target.TrackedTarget
 import kotlin.math.abs
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.COLS
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.REF_COUNT
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.REF_FIRST_COL
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.ROWS
-import ro.awebdesign.brickpilot.FloorAnalyzer.Companion.TOP_IGNORE
 
 /** Desenează peste preview ce vede robotul: obstacole roșu, podea verde, referința galben. */
 class GridOverlayView @JvmOverloads constructor(
@@ -76,6 +80,15 @@ class GridOverlayView @JvmOverloads constructor(
     fun update(r: FloorResult) {
         result = r
         line = null
+        postInvalidateOnAnimation()
+    }
+
+    /** Nimic de desenat până la următorul cadru (la schimbarea modului). */
+    fun clear() {
+        result = null
+        line = null
+        aim = null
+        target = null
         postInvalidateOnAnimation()
     }
 

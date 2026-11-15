@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ecranele de alegere: degradeu discret, de la albastru noapte la grafit -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:startColor="#FF14213A"
+        android:centerColor="#FF0F141C"
+        android:endColor="@color/bg" />
+</shape>
