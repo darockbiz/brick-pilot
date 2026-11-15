@@ -1,20 +1,22 @@
-# BrickPilot - fișa din Google Play
+# BrickPilot - Google Play listing
 
-Fișiere în acest folder:
-- `icon-512.png` - iconița aplicației (512x512)
-- `feature-graphic-1024x500.png` - imaginea de prezentare (o refaci cu `make-graphics.ps1`)
-- `screenshots/` - imaginile pentru magazin, 1920x1080, cu titlu peste capturi reale
-  (le refaci cu `py play-store/make-promo.py play-store/captures play-store/captures play-store/screenshots`)
-- `captures/` - capturile brute de pe telefon din care se fac imaginile
-- `privacy-policy.html` - politica de confidențialitate, publicată la https://silentvalet.github.io/brick-pilot/privacy-policy.html
-- AAB-ul semnat: `app/build/outputs/bundle/release/app-release.aab`
+All store texts are in English only.
 
-Date aplicație:
-- Pachet: `ro.awebdesign.brickpilot` (nu se mai poate schimba după primul upload)
-- Versiune: 1.5.1 (versionCode 7)
-- Preț: gratuită, fără reclame, fără achiziții în aplicație
-- Categorie: Instrumente (Tools)
-- Etichete sugerate: Robotică, Educație, Hobby
+Files in this folder:
+- `icon-512.png` - app icon (512x512)
+- `feature-graphic-1024x500.png` - feature graphic (rebuild with `make-graphics.ps1`)
+- `screenshots/` - store images, 1920x1080, a headline over real app captures
+  (rebuild with `py play-store/make-promo.py play-store/captures play-store/captures play-store/screenshots`)
+- `captures/` - raw phone captures the store images are made from
+- `privacy-policy.html` - privacy policy, published at https://silentvalet.github.io/brick-pilot/privacy-policy.html
+- Signed AAB: `app/build/outputs/bundle/release/app-release.aab`
+
+App details:
+- Package: `ro.awebdesign.brickpilot` (cannot change after the first upload)
+- Version: 1.5.1 (versionCode 7)
+- Price: free, no ads, no in-app purchases
+- Category: Tools
+- Suggested tags: Robotics, Education, Hobby
 
 ---
 
@@ -78,89 +80,29 @@ LEGO®, Powered Up, BOOST and Control+ are trademarks of the LEGO Group, which d
 
 ---
 
-## Română (ro-RO)
+## Answers for the Play Console forms
 
-### Titlu (max 30)
-BrickPilot: robot autonom
+### Data safety
+- Does the app collect or share any of the required user data types? **No.**
+- Reason: the app has no INTERNET permission, so it cannot send data. Camera frames are processed on the device only and are not stored. Location (Android 11 and older only) is required by the system for Bluetooth scanning and is never read.
+- Encryption in transit / data deletion: not applicable, no data is collected.
 
-### Descriere scurtă (max 80)
-Pilot automat și telecomandă gratuită pentru roboți LEGO® și CaDA.
+### App access
+- All features are available without restrictions (no account, no login).
+- Note for the reviewer: the app needs a Bluetooth hub (LEGO® Wireless Protocol or CaDA) to move the motors; without a hub the camera and the line detection still work and are shown on screen.
 
-### Descriere completă (max 4000)
-Robotul tău are deja motoare. BrickPilot îi dă ochi și creier.
+### Ads
+- Does the app contain ads? **No.**
 
-Pune telefonul pe robot, apasă START și privește-l cum urmărește singur o linie neagră pe podea, prin curbe și pe după colțuri. Vrei să conduci tu? Treci pe telecomandă și pilotează-l cu degetele mari, ca pe o mașinuță teleghidată.
+### Content rating (IARC questionnaire)
+- Category: All Other App Types (Utility).
+- Violence, sexuality, language, drugs, gambling, user interaction, location sharing, digital purchases: **No** to all.
+- Expected result: PEGI 3 / Everyone.
 
-100% GRATUIT. Fără reclame, fără cont, fără internet, fără achiziții în aplicație.
+### Target audience
+- Recommended: 13+ (13-15, 16-17, 18+). The app is a hobby robotics tool, not made specifically for children.
+- Choosing age groups under 13 puts the app in the Families program, with extra requirements.
 
-★ PILOT AUTOMAT: URMĂRIREA LINIEI
-Lipește bandă izolieră neagră pe podea și fă ce traseu vrei. Camera telefonului găsește linia, plănuiește din timp un drum lin și conduce robotul pe ea.
-• Vede linia în curbe, întoarceri și unghiuri drepte
-• Ignoră îmbinările parchetului, umbrele, petele și alte linii din lateral
-• A pierdut linia? Robotul dă înapoi pe drumul lui și o găsește din nou
-• Încetinește în curbele strânse și accelerează pe drumul drept
-• Mașinile cu direcție învață din propriile oscilații și merg tot mai lin
-
-★ TELECOMANDĂ
-Telefonul devine o telecomandă cu două degete. Câte un slider pentru fiecare motor la roboții pe șenile și pe roți, un slider de mers și unul de direcție la mașinile cu direcție adevărată. Ridici degetul, robotul se oprește.
-
-★ MERGE CU ROBOTUL PE CARE ÎL AI DEJA
-• LEGO® Technic Hub 88012 (Control+), testat pe mașini reale
-• LEGO® Powered Up Hub 88009 și LEGO® BOOST Move Hub 88006 (același protocol)
-• Roboții pe șenile CaDA C83001, C83002 și C83003: telefonul ia locul telecomenzii originale
-
-★ ORICE CONSTRUCȚIE
-• Diferențial: două motoare pe roțile din spate, virează prin diferența de viteză și se poate roti pe loc
-• Direcție adevărată: un motor de direcție în față și unul de tracțiune. Aplicația calibrează singură direcția la fiecare conectare și nu o forțează niciodată în capete
-• Șenile: roboții CaDA se rotesc pe loc, ca un tanc
-
-★ VEZI CE VEDE ROBOTUL
-Peste imaginea camerei apar linia găsită și punctul spre care țintește robotul, ca să știi exact ce „gândește”.
-
-★ REGLAJE FĂRĂ PROGRAMARE
-Slidere pentru viteză, viraj și direcție. Inversezi orice motor dintr-o atingere, după cum e montat. Orizontal sau vertical: ecranul se rotește după cum stă telefonul pe robot.
-
-★ SIGURANȚĂ
-Un buton STOP mare, iar o atingere pe imaginea camerei oprește și ea robotul. Motoarele frânează singure dacă aplicația nu mai trimite comenzi sau dacă ieși din aplicație.
-
-PERFECT PENTRU
-Copii și părinți care construiesc împreună, cluburi de robotică, ore de STEM și oricine are un set LEGO® Technic sau CaDA și vrea să facă mai mult decât să stea pe raft.
-
-DE CE AI NEVOIE
-• Un hub compatibil cu două motoare (LEGO®: porturile A și B)
-• Un suport care ține telefonul pe robot, cu camera din spate privind înainte și puțin în jos
-• Android 8.0 sau mai nou, cu Bluetooth Low Energy
-
-CONFIDENȚIALITATE
-Aplicația nu are acces la internet. Imaginile camerei sunt analizate doar în memoria telefonului și nu sunt salvate sau trimise nicăieri.
-
-LEGO®, Powered Up, BOOST și Control+ sunt mărci ale LEGO Group, care nu sponsorizează, nu autorizează și nu susține această aplicație. CaDA este marca proprietarului său, care nu sponsorizează și nu susține această aplicație. BrickPilot este o aplicație independentă.
-
----
-
-## Răspunsuri pentru formularele din Play Console
-
-### Siguranța datelor (Data safety)
-- Aplicația colectează sau partajează vreunul dintre tipurile de date cerute? **Nu.**
-- Motiv: aplicația nu are permisiunea INTERNET, deci nu poate trimite date. Imaginile camerei sunt procesate doar pe dispozitiv și nu sunt stocate. Locația (doar Android 11 și mai vechi) e cerută de sistem pentru scanarea Bluetooth și nu e citită.
-- Criptare în tranzit / ștergerea datelor: nu se aplică, nu există date colectate.
-
-### Acces la aplicație (App access)
-- Toate funcțiile sunt disponibile fără restricții (fără cont, fără login).
-- Notă pentru recenzent: aplicația are nevoie de un hub Bluetooth compatibil LEGO® Wireless Protocol pentru a mișca motoarele; fără hub, camera și detecția funcționează și se văd pe ecran.
-
-### Reclame
-- Aplicația conține reclame? **Nu.**
-
-### Clasificarea conținutului (questionnaire IARC)
-- Categorie: Toate celelalte tipuri de aplicații (All Other App Types / Utility).
-- Violență, sex, limbaj, droguri, jocuri de noroc, interacțiune între utilizatori, partajare locație, achiziții digitale: **Nu** la toate.
-- Rezultat așteptat: PEGI 3 / Everyone.
-
-### Public țintă
-- Recomandare: 13+ (13-15, 16-17, 18+). Aplicația e o unealtă de robotică pentru hobby, nu e făcută special pentru copii.
-- Dacă alegi și grupe sub 13 ani, aplicația intră în programul pentru familii, cu cerințe suplimentare.
-
-### Declarații
-- Aplicație de știri: Nu. Aplicație de sănătate: Nu. Aplicație guvernamentală: Nu. Servicii financiare: Nu.
-- Permisiuni sensibile: CAMERA (motiv: robotul vede podeaua), BLUETOOTH_SCAN/CONNECT (motiv: comunicare cu hubul robotului). Locația doar pe Android 11 și mai vechi, pentru scanarea Bluetooth.
+### Declarations
+- News app: No. Health app: No. Government app: No. Financial services: No.
+- Sensitive permissions: CAMERA (reason: the robot sees the floor), BLUETOOTH_SCAN/CONNECT (reason: talking to the robot's hub). Location only on Android 11 and older, for Bluetooth scanning.
