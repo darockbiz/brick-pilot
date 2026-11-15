@@ -9,3 +9,4 @@ upload-keystore.jks
 *.jks
 tools/logs/
 __pycache__/
+.playwright-mcp/
