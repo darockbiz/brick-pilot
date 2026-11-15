@@ -1,4 +1,4 @@
-# Generează iconița de 512x512 și imaginea de prezentare 1024x500 pentru Google Play.
+﻿# Generează iconița de 512x512 și imaginea de prezentare 1024x500 pentru Google Play.
 # Rulare: powershell -ExecutionPolicy Bypass -File play-store\make-graphics.ps1
 Add-Type -AssemblyName System.Drawing
 
@@ -70,7 +70,7 @@ $white = New-Object System.Drawing.SolidBrush (New-Color '#FFFFFF')
 $amber = New-Object System.Drawing.SolidBrush (New-Color '#FFC107')
 $g.DrawString('BrickPilot', $title, $white, 470, 150)
 $dot = [char]0x00B7
-$g.DrawString("Autopilot  $dot  Line  $dot  Follow", $sub, $amber, 476, 270)
+$g.DrawString("Line  $dot  Remote  $dot  CaDA", $sub, $amber, 476, 270)
 $bmp.Save((Join-Path $out 'feature-graphic-1024x500.png'), [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose()
 

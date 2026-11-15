@@ -1,17 +1,44 @@
 # BrickPilot
 
-An Android app that turns a phone into the brain of a LEGO Technic robot car.
-The phone looks at the floor through its rear camera, finds obstacles, a line or an object with
-OpenCV, and drives the motors of a hub over Bluetooth LE. Tested with the Technic Hub 88012; the
-Powered Up Hub 88009 and the BOOST Move Hub 88006 use the same protocol but have not been tried.
-It also drives the **CaDA C83001 / C83002 / C83003** tracked vehicle (see "CaDA C83001 / C83002 / C83003").
+**Your robot already has motors. BrickPilot gives it eyes and a brain.**
 
-Current version: **1.5.0** (versionCode 6).
+Put an Android phone on your LEGO® Technic or CaDA robot, tap START and watch it follow a black line
+on the floor all by itself. Want to take over? Switch to remote control and drive it with your thumbs
+like an RC car. Free, no ads, no account, no internet.
 
-Two kinds of car are supported:
+<a href="https://play.google.com/store/apps/details?id=ro.awebdesign.brickpilot">Get it on Google Play</a>
+
+![Line following](play-store/screenshots/01-line.png)
+
+| | |
+|---|---|
+| ![Remote control](play-store/screenshots/02-remote.png) | ![LEGO and CaDA](play-store/screenshots/03-controllers.png) |
+
+- **Autopilot: line following.** Black tape on the floor becomes a race track. The camera finds the
+  line, plans a smooth path ahead and steers along it, through curves and right angles. Lost the line?
+  The robot backs up along its own path and finds it again.
+- **Remote control.** One slider per motor for tracked and wheeled robots, drive + steering sliders for
+  cars with real steering. Let go and it stops.
+- **Works with the robot you already have.** LEGO® Technic Hub 88012 (tested), Powered Up Hub 88009 and
+  BOOST Move Hub 88006 (same protocol, not tried yet), and the **CaDA C83001 / C83002 / C83003** tracked
+  robots, where the phone replaces the original remote.
+- **Any build.** Differential drive, real steering (calibrated automatically on every connect) or tracks.
+- **Safe.** Big STOP button, and the motors brake on their own if the commands stop.
+
+Current version: **1.5.1** (versionCode 7).
+
+Under the hood the phone looks at the floor through its rear camera, finds the line with OpenCV and
+drives the motors of the hub over Bluetooth LE. Three kinds of vehicle are supported:
 
 - **Type 1, differential**: two motors on the rear wheels, steering by speed difference.
 - **Type 2, steering**: a front steering motor (A) and a drive motor (B).
+- **CaDA tracked**: the two motors inside the CaDA hub drive the tracks; it turns by spinning in place.
+
+The obstacle avoidance and object following modes are switched off for now (see *Remote mode* below);
+their code is still in `pilot/avoid` and `pilot/target`.
+
+LEGO®, Powered Up, BOOST and Control+ are trademarks of the LEGO Group, which does not sponsor,
+authorize or endorse this project. CaDA is a trademark of its owner. BrickPilot is independent.
 
 ## Code layout
 
@@ -183,7 +210,7 @@ announces, the CaDA hub by its name (`CaDA PAIR ...`).
 - **START** is enabled only after a successful calibration. If it fails, a dialog offers **Retry**.
   The steering needs physical left and right end stops; without them calibration gives up after
   8 seconds.
-- **Steer** slider (100..400%, default 180%, only on type 2): how hard the wheels turn for the same
+- **Steer** slider (50..150%, default 100%, only on type 2): how hard the wheels turn for the same
   command. Raise it if the car does not turn enough, lower it if it weaves on a straight line.
 - The steering motor runs at full speed and power while driving, so it reaches the requested angle
   even with the wheels pressed on the floor.
@@ -327,8 +354,10 @@ All cars use the same logic (`LineRecovery.kt` in the `drive` library):
 
 The status shows `AUTO PAUSE`, `AUTO RETRACE`, `AUTO SEARCH` or `AUTO LOST`.
 
-The **Speed** and **Steer** sliders still apply. Start with Speed at 60..80% and Steer at 180%, then
-raise the speed step by step; if it still swings, lower Steer.
+The **Speed** and **Steer** sliders still apply. At 100% Speed the drive motor runs at full power on
+a straight line (less in curves, and less if the car has learned to slow down: check `learned speed`
+in the status). Start with Speed at 60..80% and Steer at 100%, then raise the speed step by step; if it
+still swings, lower Steer.
 
 These behaviours are checked by simulations in `pilot/line/src/test/.../LineSteerTest.kt` and
 `DiffPursuitTest.kt`: car models with the real delay, a rate-limited steering motor, play in the
