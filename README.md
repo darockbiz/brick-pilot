@@ -503,5 +503,6 @@ makes it reverse, only turn towards it.
   `KT` (how hard it turns towards the target), `MAX_FORWARD`, `MAX_BACK`, `MAX_BACK_MS` (how long it
   may reverse in a row), `BACK_MAX_BEARING` (how centered the target must be for it to reverse).
 
-**Hub not found.** The hub is only visible while it blinks white. Tap CONNECT, then hold the green
+**Hub not found.** 
+The hub is only visible while it blinks white. Tap CONNECT, then hold the green
 button. Scanning stops after 20 seconds.
